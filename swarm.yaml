@@ -1,0 +1,321 @@
+version: 1
+name: pystd-c
+title: "pystd: eight Python standard library functions, ported to C99"
+summary: >-
+  A C99 port of eight Python 3.11 standard library functions -- posixpath.normpath,
+  posixpath.relpath (with an explicit start), fnmatch.fnmatchcase, shlex.split
+  (posix mode), shlex.quote, urllib.parse.quote (default safe), urllib.parse.unquote,
+  textwrap.dedent -- whose output must equal Python's byte for byte on every input.
+  The originals are the standard library as it ships in the pinned container image;
+  verbatim copies live in ref/pylib. Differential checks feed the C library and the
+  originals the same fresh generated inputs per pull request and compare byte for byte.
+tags: [porting, c, python, stdlib, parity, differential-testing]
+license: MIT
+
+# What the owner expects. Answers to the board's posting questions, in their words.
+acceptance:
+  finished_when: >-
+    A small C99 library, pystd, with eight functions that each give exactly what the
+    matching Python standard library function gives: posixpath.normpath,
+    posixpath.relpath (with an explicit start), fnmatch.fnmatchcase, shlex.split
+    (posix mode), shlex.quote, urllib.parse.quote (default safe),
+    urllib.parse.unquote, textwrap.dedent. One C file per function, and a small
+    command-line driver so each can be run on an input file.
+  matches_an_original: true
+  expectations:
+    - id: clean-build
+      what: "The library compiles as plain C99 with -Wall -Wextra -Werror, and every check build also runs under -fsanitize=address,undefined with no undefined behaviour on the generated inputs."
+      checks: [build]
+    - id: libc-only
+      what: "The code has no dependencies beyond libc: every C file includes only libc headers and links against nothing else."
+      checks: [build]
+    - id: layout
+      what: "There is exactly one C file per function under src/, plus the command-line driver, and each function can be run on an input file through it."
+      checks: [build, full-suite]
+  out_of_scope:
+    - "Python functions other than the eight named"
+    - "Windows path handling (ntpath semantics); POSIX paths only"
+    - "Any performance or memory target"
+
+# The original: the Python 3.11 standard library as it ships in the pinned image.
+# Verbatim copies of the five relevant modules are in ref/pylib (protected).
+parity:
+  reference: ["ref/pylib/**"]
+  list_template: parity-list
+  cover_template: cover
+  items:
+    - {id: normpath, kind: function,
+       what: "pystd_normpath in src/normpath.c returns exactly what posixpath.normpath gives for every byte input",
+       checks: [diff-normpath]}
+    - {id: relpath, kind: function,
+       what: "pystd_relpath in src/relpath.c returns exactly what posixpath.relpath(path, start) gives for every pair of byte inputs",
+       checks: [diff-relpath]}
+    - {id: relpath-error, kind: error,
+       what: "where posixpath.relpath raises (an empty path), pystd_relpath reports the same error kind, ValueError",
+       checks: [diff-relpath]}
+    - {id: fnmatchcase, kind: function,
+       what: "pystd_fnmatchcase in src/fnmatchcase.c answers exactly what fnmatch.fnmatchcase gives for every name/pattern pair, including patterns whose translation sanitises invalid ranges",
+       checks: [diff-fnmatchcase]}
+    - {id: shlex-split, kind: function,
+       what: "pystd_shlex_split in src/shlex_split.c returns exactly what shlex.split(s, posix=True) gives for every byte input",
+       checks: [diff-shlex-split]}
+    - {id: shlex-split-errors, kind: error,
+       what: "where shlex.split raises (unterminated quote, trailing backslash), pystd_shlex_split reports the same error kind, ValueError",
+       checks: [diff-shlex-split]}
+    - {id: shlex-quote, kind: function,
+       what: "pystd_shlex_quote in src/shlex_quote.c returns exactly what shlex.quote gives for every byte input",
+       checks: [diff-shlex-quote]}
+    - {id: quote, kind: function,
+       what: "pystd_quote in src/quote.c returns exactly what urllib.parse.quote(s) with the default safe='/' gives for every byte input that is valid UTF-8",
+       checks: [diff-quote]}
+    - {id: quote-errors, kind: error,
+       what: "where urllib.parse.quote raises UnicodeEncodeError (input not valid UTF-8 by Python's strict rules), pystd_quote reports the same error kind",
+       checks: [diff-quote]}
+    - {id: unquote, kind: function,
+       what: "pystd_unquote in src/unquote.c returns exactly what urllib.parse.unquote gives for every byte input, including the per-ASCII-run percent decoding and the UTF-8 'replace' decoding of the decoded bytes",
+       checks: [diff-unquote]}
+    - {id: dedent, kind: function,
+       what: "pystd_dedent in src/dedent.c returns exactly what textwrap.dedent gives for every byte input",
+       checks: [diff-dedent]}
+
+# The container every check runs in: gcc 12.2 (C99, libasan, libubsan) and
+# CPython 3.11.2 on Debian 12. The reference is the Python 3.11 standard
+# library as it ships in this image; verbatim copies are in ref/pylib.
+environment:
+  image: "buildpack-deps:bookworm@sha256:a6dc188ea7bceef80df11e8a750580c5cc9f4a9a05fa343365b26d8b48109eb3"
+  description: "Debian 12 (bookworm) with gcc 12.2 (C99, libasan, libubsan) and CPython 3.11.2. The reference is the Python 3.11 standard library as it ships in this image; verbatim copies are in ref/pylib."
+
+checks:
+  # The fixed-case suite, required on every pull request: builds each
+  # function that HAS a source file (missing functions are abort() stubs,
+  # so nothing unimplemented passes by accident), runs it on the fixed
+  # cases whose expected output is the pinned original's, and checks that
+  # every existing C file compiles strictly and includes only libc.
+  # Functions not implemented yet are reported as TAP skips, never as
+  # failures, so this check passes on the repository as posted and stays
+  # green while the swarm fills in src/ one function at a time.
+  - id: build
+    kind: test-suite
+    required: true
+    output: tap
+    command: "sh tests/run.sh"
+    timeout_s: 900
+    description: "Builds and runs the fixed-case TAP suite (tests/run.sh); unimplemented functions skip."
+
+  # The strict whole-project suite: same tests, but every function must
+  # exist and pass, and the layout and full-driver tests are enforced.
+  # Not required per-PR (it fails until all eight functions are done);
+  # the at-parity goal task names it, so the goal stays open until it passes.
+  - id: full-suite
+    kind: test-suite
+    required: false
+    output: tap
+    command: "sh tests/run.sh --all"
+    timeout_s: 900
+    description: "The strict fixed-case TAP suite (tests/run.sh --all): all eight functions must exist and pass."
+
+  # One differential check per function: the board picks fresh inputs for
+  # every PR; the reference is the pinned original via ref/pylib; the
+  # candidate is the PR's C, built for exactly this function with the
+  # strict flags and the sanitizers (ref/build.sh stubs the other seven).
+  - {id: diff-normpath, kind: differential, required: false, cases: 200, timeout_s: 600,
+     determinism: {single_thread: true},
+     generator_command: "python3 ref/gen/normpath.py",
+     reference_command: "python3 ref/runner.py reference normpath",
+     command: "sh ref/build.sh normpath pystd-san && PYSTD_BIN=./pystd-san python3 ref/runner.py candidate normpath"}
+  - {id: diff-relpath, kind: differential, required: false, cases: 200, timeout_s: 600,
+     determinism: {single_thread: true},
+     generator_command: "python3 ref/gen/relpath.py",
+     reference_command: "python3 ref/runner.py reference relpath",
+     command: "sh ref/build.sh relpath pystd-san && PYSTD_BIN=./pystd-san python3 ref/runner.py candidate relpath"}
+  - {id: diff-fnmatchcase, kind: differential, required: false, cases: 200, timeout_s: 600,
+     determinism: {single_thread: true},
+     generator_command: "python3 ref/gen/fnmatchcase.py",
+     reference_command: "python3 ref/runner.py reference fnmatchcase",
+     command: "sh ref/build.sh fnmatchcase pystd-san && PYSTD_BIN=./pystd-san python3 ref/runner.py candidate fnmatchcase"}
+  - {id: diff-shlex-split, kind: differential, required: false, cases: 200, timeout_s: 600,
+     determinism: {single_thread: true},
+     generator_command: "python3 ref/gen/shlex_split.py",
+     reference_command: "python3 ref/runner.py reference shlex_split",
+     command: "sh ref/build.sh shlex_split pystd-san && PYSTD_BIN=./pystd-san python3 ref/runner.py candidate shlex_split"}
+  - {id: diff-shlex-quote, kind: differential, required: false, cases: 200, timeout_s: 600,
+     determinism: {single_thread: true},
+     generator_command: "python3 ref/gen/shlex_quote.py",
+     reference_command: "python3 ref/runner.py reference shlex_quote",
+     command: "sh ref/build.sh shlex_quote pystd-san && PYSTD_BIN=./pystd-san python3 ref/runner.py candidate shlex_quote"}
+  - {id: diff-quote, kind: differential, required: false, cases: 200, timeout_s: 600,
+     determinism: {single_thread: true},
+     generator_command: "python3 ref/gen/quote.py",
+     reference_command: "python3 ref/runner.py reference quote",
+     command: "sh ref/build.sh quote pystd-san && PYSTD_BIN=./pystd-san python3 ref/runner.py candidate quote"}
+  - {id: diff-unquote, kind: differential, required: false, cases: 200, timeout_s: 600,
+     determinism: {single_thread: true},
+     generator_command: "python3 ref/gen/unquote.py",
+     reference_command: "python3 ref/runner.py reference unquote",
+     command: "sh ref/build.sh unquote pystd-san && PYSTD_BIN=./pystd-san python3 ref/runner.py candidate unquote"}
+  - {id: diff-dedent, kind: differential, required: false, cases: 200, timeout_s: 600,
+     determinism: {single_thread: true},
+     generator_command: "python3 ref/gen/dedent.py",
+     reference_command: "python3 ref/runner.py reference dedent",
+     command: "sh ref/build.sh dedent pystd-san && PYSTD_BIN=./pystd-san python3 ref/runner.py candidate dedent"}
+
+# Files that decide pass or fail, plus the interface they test against.
+# Contributors write src/<fn>.c and nothing else.
+protected_paths:
+  - swarm.yaml
+  - Makefile
+  - driver.c
+  - "include/**"
+  - "ref/**"
+  - "tests/**"
+  - README.md
+  - LICENSE
+
+tasks:
+  source: [manifest, split]
+  lease_minutes: 90
+  heartbeat_minutes: 5
+  list:
+    - id: at-parity
+      title: "pystd matches the Python 3.11 standard library on all eight functions"
+      goal: true
+      statement: >-
+        Every parity item is met: all eight functions in src/ return
+        byte-identical results to the pinned originals on the differential
+        checks, and the strict full suite (tests/run.sh --all, the
+        full-suite check) passes on the default branch. This goal stays
+        open until then; the per-function tasks below do the work.
+      checks: [full-suite]
+      skip_checks: [build]
+    - id: port-normpath
+      title: "Implement src/normpath.c: posixpath.normpath"
+      group: source-files
+      statement: >-
+        Write src/normpath.c implementing pystd_normpath() exactly as
+        posixpath.normpath behaves on any byte input. The specification is
+        ref/pylib/posixpath.py (loaded by ref/stdref.py); read README.md
+        first, especially "The protocol" and "What each function must
+        reproduce". The differential check diff-normpath feeds the original
+        and your code 200 fresh generated inputs per run and requires
+        byte-identical output files. Test locally as shown in README.md,
+        "Running the checks"; the build check also runs the fixed cases in
+        tests/cases/normpath.
+      checks: [diff-normpath]
+      skip_checks: [diff-relpath, diff-fnmatchcase, diff-shlex-split, diff-shlex-quote, diff-quote, diff-unquote, diff-dedent]
+    - id: port-relpath
+      title: "Implement src/relpath.c: posixpath.relpath"
+      group: source-files
+      statement: >-
+        Write src/relpath.c implementing pystd_relpath() exactly as
+        posixpath.relpath(path, start) behaves on any pair of byte inputs,
+        including the ValueError it raises on an empty path. The
+        specification is ref/pylib/posixpath.py; read README.md first. The
+        differential check diff-relpath feeds the original and your code 200
+        fresh generated pairs per run and requires byte-identical output
+        files.
+      checks: [diff-relpath]
+      skip_checks: [diff-normpath, diff-fnmatchcase, diff-shlex-split, diff-shlex-quote, diff-quote, diff-unquote, diff-dedent]
+    - id: port-fnmatchcase
+      title: "Implement src/fnmatchcase.c: fnmatch.fnmatchcase"
+      group: source-files
+      statement: >-
+        Write src/fnmatchcase.c implementing pystd_fnmatchcase() exactly as
+        fnmatch.fnmatchcase behaves for every name/pattern pair. The
+        specification is ref/pylib/fnmatch.py -- note that the original
+        never raises: translate() sanitises invalid character ranges so they
+        never match, and "?" matches one character, which may be several
+        bytes. Read README.md first. The differential check
+        diff-fnmatchcase feeds the original and your code 200 fresh
+        generated name/pattern pairs per run and requires byte-identical
+        output files.
+      checks: [diff-fnmatchcase]
+      skip_checks: [diff-normpath, diff-relpath, diff-shlex-split, diff-shlex-quote, diff-quote, diff-unquote, diff-dedent]
+    - id: port-shlex-split
+      title: "Implement src/shlex_split.c: shlex.split (posix mode)"
+      group: source-files
+      statement: >-
+        Write src/shlex_split.c implementing pystd_shlex_split() exactly as
+        shlex.split(s, posix=True) behaves on any byte input, including the
+        ValueError it raises on an unterminated quote or a trailing
+        backslash. The specification is ref/pylib/shlex.py; read README.md
+        first, especially the word serialization. The differential check
+        diff-shlex-split feeds the original and your code 200 fresh
+        generated inputs per run and requires byte-identical output files.
+      checks: [diff-shlex-split]
+      skip_checks: [diff-normpath, diff-relpath, diff-fnmatchcase, diff-shlex-quote, diff-quote, diff-unquote, diff-dedent]
+    - id: port-shlex-quote
+      title: "Implement src/shlex_quote.c: shlex.quote"
+      group: source-files
+      statement: >-
+        Write src/shlex_quote.c implementing pystd_shlex_quote() exactly as
+        shlex.quote behaves on any byte input. The specification is
+        ref/pylib/shlex.py; read README.md first. The differential check
+        diff-shlex-quote feeds the original and your code 200 fresh
+        generated inputs per run and requires byte-identical output files.
+      checks: [diff-shlex-quote]
+      skip_checks: [diff-normpath, diff-relpath, diff-fnmatchcase, diff-shlex-split, diff-quote, diff-unquote, diff-dedent]
+    - id: port-quote
+      title: "Implement src/quote.c: urllib.parse.quote"
+      group: source-files
+      statement: >-
+        Write src/quote.c implementing pystd_quote() exactly as
+        urllib.parse.quote(s) with the default safe='/' behaves on any byte
+        input, including the UnicodeEncodeError it raises when the input is
+        not valid UTF-8 by Python's strict rules. The specification is
+        ref/pylib/parse.py; read README.md first. The differential check
+        diff-quote feeds the original and your code 200 fresh generated
+        inputs per run and requires byte-identical output files.
+      checks: [diff-quote]
+      skip_checks: [diff-normpath, diff-relpath, diff-fnmatchcase, diff-shlex-split, diff-shlex-quote, diff-unquote, diff-dedent]
+    - id: port-unquote
+      title: "Implement src/unquote.c: urllib.parse.unquote"
+      group: source-files
+      statement: >-
+        Write src/unquote.c implementing pystd_unquote() exactly as
+        urllib.parse.unquote behaves on any byte input: the no-'%' fast
+        path, the per-ASCII-run percent decoding (runs separated by invalid
+        UTF-8 bytes never merge), and the UTF-8 'replace' decoding of each
+        run's decoded bytes (one U+FFFD per maximal invalid span). The
+        specification is ref/pylib/parse.py; read README.md first. The
+        differential check diff-unquote feeds the original and your code 200
+        fresh generated inputs per run and requires byte-identical output
+        files.
+      checks: [diff-unquote]
+      skip_checks: [diff-normpath, diff-relpath, diff-fnmatchcase, diff-shlex-split, diff-shlex-quote, diff-quote, diff-dedent]
+    - id: port-dedent
+      title: "Implement src/dedent.c: textwrap.dedent"
+      group: source-files
+      statement: >-
+        Write src/dedent.c implementing pystd_dedent() exactly as
+        textwrap.dedent behaves on any byte input: ASCII [ \t] indentation
+        only, blank-line normalisation, the common-prefix margin, and its
+        per-line removal. The specification is ref/pylib/textwrap.py; read
+        README.md first. The differential check diff-dedent feeds the
+        original and your code 200 fresh generated inputs per run and
+        requires byte-identical output files.
+      checks: [diff-dedent]
+      skip_checks: [diff-normpath, diff-relpath, diff-fnmatchcase, diff-shlex-split, diff-shlex-quote, diff-quote, diff-unquote]
+
+templates:
+  parity-list:
+    title: "List what the parity list misses ({listed} listed)"
+    statement: >-
+      Read the five modules in ref/pylib (the pinned Python 3.11 standard
+      library) and the eight parity items in swarm.yaml. Find parts of the
+      eight functions' behaviour no item covers -- an error path, an edge of
+      the algorithm, a flag -- and add a parity item with a check for each.
+    params:
+      listed: {type: integer, minimum: 0, maximum: 2000}
+  cover:
+    title: "Make {item} match the original"
+    statement: >-
+      The board found that {item} does not match the pinned Python 3.11
+      standard library. Fix the corresponding file under src/ until its
+      differential check passes on fresh inputs; ref/pylib is the
+      specification and README.md explains the protocol.
+    params:
+      item: {type: string, pattern: "[A-Za-z0-9_.:+-]+"}
+
+approaches:
+  direct_port: "Follow ref/pylib source line by line, translating the algorithm to C."
+  fuzz_local: "Port first, then run the differential locally over many seeds until clean."
