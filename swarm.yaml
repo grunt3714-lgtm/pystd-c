@@ -2,13 +2,12 @@ version: 1
 name: pystd-c
 title: "pystd: eight Python standard library functions, ported to C99"
 summary: >-
-  A C99 port of eight Python 3.11 standard library functions -- posixpath.normpath,
-  posixpath.relpath (with an explicit start), fnmatch.fnmatchcase, shlex.split
-  (posix mode), shlex.quote, urllib.parse.quote (default safe), urllib.parse.unquote,
-  textwrap.dedent -- whose output must equal Python's byte for byte on every input.
-  The originals are the standard library as it ships in the pinned container image;
-  verbatim copies live in ref/pylib. Differential checks feed the C library and the
-  originals the same fresh generated inputs per pull request and compare byte for byte.
+  A C99 port of eight Python 3.11 standard library functions (posixpath.normpath,
+  posixpath.relpath, fnmatch.fnmatchcase, shlex.split, shlex.quote, urllib.parse.quote,
+  urllib.parse.unquote, textwrap.dedent) whose output must equal Python's byte for byte
+  on every input. The originals are the standard library as it ships in the pinned
+  container image; verbatim copies live in ref/pylib. Differential checks feed the C
+  library and the originals the same fresh generated inputs per pull request.
 tags: [porting, c, python, stdlib, parity, differential-testing]
 license: MIT
 
@@ -186,7 +185,6 @@ tasks:
         full-suite check) passes on the default branch. This goal stays
         open until then; the per-function tasks below do the work.
       checks: [full-suite]
-      skip_checks: [build]
     - id: port-normpath
       title: "Implement src/normpath.c: posixpath.normpath"
       group: source-files
